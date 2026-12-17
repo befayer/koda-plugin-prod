@@ -8,7 +8,7 @@
     "ru": "Алерты, метрики и логи из Grafana: разбор инцидентов в чате, упоминания @alert: и инструменты агента.",
     "en": "Grafana alerts, metrics and logs: triage incidents in chat, @alert: mentions and agent tools."
   },
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "Koda",
   "engines": {
     "koda": ">=1.4.0",

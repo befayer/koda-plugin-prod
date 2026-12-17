@@ -140,6 +140,21 @@ function sanitizeSecrets(text, token) {
   return out;
 }
 
+// Чистит от секретов все строки в значении, включая ключи объектов.
+// Через неё проходит всё, что уходит агенту: ответы инструментов, упоминания, запрос разбора.
+function redactDeep(value, token, depth) {
+  const level = depth || 0;
+  if (typeof value === "string") return sanitizeSecrets(value, token);
+  if (level > 20 || value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) return value.map((item) => redactDeep(item, token, level + 1));
+  const out = {};
+  const keys = Object.keys(value);
+  for (let i = 0; i < keys.length; i += 1) {
+    out[sanitizeSecrets(keys[i], token)] = redactDeep(value[keys[i]], token, level + 1);
+  }
+  return out;
+}
+
 function normalizeBaseUrl(raw) {
   const trimmed = typeof raw === "string" ? raw.trim() : "";
   const value = trimmed || DEFAULT_GRAFANA_URL;
@@ -178,9 +193,51 @@ async function getSettings(ctx) {
   }
 }
 
-async function getToken(ctx) {
-  const raw = await ctx.secrets.get(TOKEN_SECRET_KEY);
-  return typeof raw === "string" ? raw.trim() : "";
+// Токен хранится вместе с адресом Grafana, для которого его ввели:
+// { "url": "<grafanaUrl>", "token": "<токен>" }. Токен уходит только на этот адрес.
+// Старый формат (голая строка без адреса) не используется: такой токен надо ввести заново.
+function grafanaUrlKey(url) {
+  return normalizeBaseUrl(url).toLowerCase();
+}
+
+async function readStoredToken(ctx) {
+  let raw = null;
+  try {
+    raw = await ctx.secrets.get(TOKEN_SECRET_KEY);
+  } catch (_e) {
+    raw = null;
+  }
+  if (typeof raw !== "string" || !raw.trim()) return { url: "", token: "" };
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && typeof parsed.token === "string") {
+      return {
+        url: typeof parsed.url === "string" ? parsed.url : "",
+        token: parsed.token.trim(),
+      };
+    }
+  } catch (_e) {
+    // старый формат
+  }
+  return { url: "", token: raw.trim() };
+}
+
+async function storeToken(ctx, grafanaUrl, token) {
+  await ctx.secrets.set(TOKEN_SECRET_KEY, JSON.stringify({ url: grafanaUrlKey(grafanaUrl), token }));
+}
+
+// Токен для запросов: только если он сохранён для текущего адреса Grafana.
+async function getToken(ctx, settings) {
+  const current = settings || (await getSettings(ctx));
+  const stored = await readStoredToken(ctx);
+  if (!stored.token || !stored.url) return "";
+  return stored.url === grafanaUrlKey(current.grafanaUrl) ? stored.token : "";
+}
+
+// Токен для очистки ответов: любой сохранённый, даже от другого адреса.
+async function getRedactionToken(ctx) {
+  const stored = await readStoredToken(ctx);
+  return stored.token;
 }
 
 function fnv1aHex(input) {
@@ -381,7 +438,8 @@ function extractErrorMessageFromBody(body) {
 async function grafanaRequest(ctx, path, options) {
   const opts = options || {};
   const settings = opts.settings || (await getSettings(ctx));
-  const token = opts.tokenOverride !== undefined ? String(opts.tokenOverride || "").trim() : await getToken(ctx);
+  const token =
+    opts.tokenOverride !== undefined ? String(opts.tokenOverride || "").trim() : await getToken(ctx, settings);
 
   if (!token) {
     throw createProdError(
@@ -1005,7 +1063,7 @@ async function runMetricsQuery(ctx, args) {
     },
   });
 
-  const token = await getToken(ctx);
+  const token = await getRedactionToken(ctx);
   const result = checkDsResultError(payload, datasourceUid, token);
   const frames = result && Array.isArray(result.frames) ? result.frames : [];
   const allSeries = extractMetricSeriesFromFrames(frames);
@@ -1219,7 +1277,7 @@ async function runLogsQuery(ctx, args, options) {
     },
   });
 
-  const token = await getToken(ctx);
+  const token = await getRedactionToken(ctx);
   const result = checkDsResultError(payload, datasourceUid, token);
   const frames = result && Array.isArray(result.frames) ? result.frames : [];
   const entries = extractLogsFromFrames(frames);
@@ -1699,44 +1757,37 @@ async function activate(ctx) {
 
   // --- Инструменты агента (только чтение) ---
 
-  ctx.tools.register("list_alerts", async (rawArgs) => {
-    const args = rawArgs && typeof rawArgs === "object" ? rawArgs : {};
-    const token = await getToken(ctx);
-    try {
-      const { items } = await fetchAlerts(ctx, { allowCache: false });
-      return formatAlertsForTool(items, args);
-    } catch (err) {
-      const safe = serializeError(err, token);
-      return { content: safe.message, isError: true };
-    }
+  // Каждый ответ инструмента проходит через redactDeep: в описаниях алертов,
+  // метках и строках логов может оказаться токен.
+  function registerSafeTool(name, handler) {
+    ctx.tools.register(name, async (rawArgs, call) => {
+      const args = rawArgs && typeof rawArgs === "object" ? rawArgs : {};
+      const token = await getRedactionToken(ctx);
+      try {
+        const result = await handler(args, call);
+        return redactDeep(result, token);
+      } catch (err) {
+        const safe = serializeError(err, token);
+        return { content: safe.message, isError: true };
+      }
+    });
+  }
+
+  registerSafeTool("list_alerts", async (args) => {
+    const { items } = await fetchAlerts(ctx, { allowCache: false });
+    return formatAlertsForTool(items, args);
   });
 
-  ctx.tools.register("query_metrics", async (rawArgs) => {
-    const args = rawArgs && typeof rawArgs === "object" ? rawArgs : {};
-    const token = await getToken(ctx);
-    try {
-      return await runMetricsQuery(ctx, args);
-    } catch (err) {
-      const safe = serializeError(err, token);
-      return { content: safe.message, isError: true };
-    }
-  });
+  registerSafeTool("query_metrics", async (args) => runMetricsQuery(ctx, args));
 
-  ctx.tools.register("query_logs", async (rawArgs) => {
-    const args = rawArgs && typeof rawArgs === "object" ? rawArgs : {};
-    const token = await getToken(ctx);
-    try {
-      const res = await runLogsQuery(ctx, args);
-      return { content: res.content, structured: res.structured };
-    } catch (err) {
-      const safe = serializeError(err, token);
-      return { content: safe.message, isError: true };
-    }
+  registerSafeTool("query_logs", async (args) => {
+    const res = await runLogsQuery(ctx, args);
+    return { content: res.content, structured: res.structured };
   });
 
   // --- Упоминания @alert: ---
 
-  ctx.mentions.register({
+  const mentionHandlers = {
     async search({ query }) {
       const token = await getToken(ctx);
       if (!token) return [];
@@ -1780,8 +1831,7 @@ async function activate(ctx) {
         if (alertsCache.items.length > 0) {
           items = refreshAlertDurations(alertsCache.items);
         } else {
-          const token = await getToken(ctx);
-          const safe = serializeError(err, token);
+          const safe = serializeError(err, await getRedactionToken(ctx));
           throw new Error(safe.message);
         }
       }
@@ -1803,6 +1853,22 @@ async function activate(ctx) {
 
       return truncateText(blocks.join("\n\n"), MAX_MENTION_CHARS);
     },
+  };
+
+  // Подсказки и контекст упоминаний тоже видит агент, поэтому чистим их от секретов.
+  ctx.mentions.register({
+    async search(input) {
+      const token = await getRedactionToken(ctx);
+      return redactDeep(await mentionHandlers.search(input), token);
+    },
+    async resolve(input) {
+      const token = await getRedactionToken(ctx);
+      try {
+        return sanitizeSecrets(await mentionHandlers.resolve(input), token);
+      } catch (err) {
+        throw new Error(sanitizeSecrets(err && err.message ? err.message : String(err), token));
+      }
+    },
   });
 
   // --- Запросы от панели UI ---
@@ -1810,7 +1876,7 @@ async function activate(ctx) {
   ctx.ui.handle("getState", async (rawParams) => {
     const params = rawParams && typeof rawParams === "object" ? rawParams : {};
     const settings = await getSettings(ctx);
-    const token = await getToken(ctx);
+    const token = await getToken(ctx, settings);
 
     if (!token) {
       return {
@@ -1853,7 +1919,7 @@ async function activate(ctx) {
     if (!token) {
       return {
         ok: false,
-        hasToken: Boolean(await getToken(ctx)),
+        hasToken: Boolean(await getToken(ctx, settings)),
         settings,
         alerts: [],
         fetchedAt: null,
@@ -1870,7 +1936,7 @@ async function activate(ctx) {
         settings,
         tokenOverride: token,
       });
-      await ctx.secrets.set(TOKEN_SECRET_KEY, token);
+      await storeToken(ctx, settings.grafanaUrl, token);
       alertsCache = { items, fetchedAt, grafanaUrl: settings.grafanaUrl, hasMetricValues: true };
       return {
         ok: true,
@@ -1882,18 +1948,20 @@ async function activate(ctx) {
       };
     } catch (err) {
       const safe = serializeError(err, token);
-      if (safe.code === "INVALID_TOKEN" || safe.code === "FORBIDDEN") {
+      // Без проверки сохраняем только если адрес разрешён, но Grafana сейчас не отвечает.
+      // При запрещённом или некорректном адресе, неверном токене и прочих ошибках токен не сохраняется.
+      if (safe.code !== "GRAFANA_UNREACHABLE") {
         return {
           ok: false,
-          hasToken: Boolean(await getToken(ctx)),
+          hasToken: Boolean(await getToken(ctx, settings)),
           settings,
           alerts: [],
           fetchedAt: null,
           error: safe,
         };
       }
-      // If Grafana is currently unreachable, still store the token so user can start Grafana and retry.
-      await ctx.secrets.set(TOKEN_SECRET_KEY, token);
+      // Grafana не отвечает: сохраняем токен с привязкой к этому адресу, чтобы можно было запустить её и повторить.
+      await storeToken(ctx, settings.grafanaUrl, token);
       alertsCache = { items: [], fetchedAt: 0, grafanaUrl: settings.grafanaUrl, hasMetricValues: false };
       return {
         ok: true,
@@ -1925,7 +1993,7 @@ async function activate(ctx) {
     const alertId = typeof params.alertId === "string" ? params.alertId : "";
     const sessionId = typeof params.sessionId === "string" && params.sessionId ? params.sessionId : undefined;
     const lang = params.language === "en" ? "en" : "ru";
-    const token = await getToken(ctx);
+    const token = await getToken(ctx, await getSettings(ctx));
 
     if (!token) {
       return {
@@ -1958,7 +2026,8 @@ async function activate(ctx) {
       }
 
       const logResult = await fetchTriageErrorsForAlert(ctx, alert, settings);
-      const promptText = buildTriagePrompt(alert, logResult, token, lang);
+      // Запрос уходит агенту целиком: описание алерта, метки, логи. Чистим его весь.
+      const promptText = sanitizeSecrets(buildTriagePrompt(alert, logResult, token, lang), token);
       await ctx.chat.insertIntoComposer(promptText, sessionId);
 
       return {
