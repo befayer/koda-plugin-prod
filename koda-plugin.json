@@ -1,27 +1,153 @@
 {
-  "id": "com.example.my-plugin",
-  "name": { "ru": "Мой плагин", "en": "My plugin" },
+  "id": "dev.koda.prod",
+  "name": {
+    "ru": "Прод",
+    "en": "Prod"
+  },
   "description": {
-    "ru": "Шаблон плагина Koda Desktop: панель рядом с чатом и инструмент агента.",
-    "en": "Koda Desktop plugin template: a pane next to the chat and an agent tool."
+    "ru": "Алерты, метрики и логи из Grafana: разбор инцидентов в чате, упоминания @alert: и инструменты агента.",
+    "en": "Grafana alerts, metrics and logs: triage incidents in chat, @alert: mentions and agent tools."
   },
   "version": "0.1.0",
-  "publisher": "Your Name",
-  "engines": { "koda": ">=1.4.0", "sdk": "1" },
+  "publisher": "Koda",
+  "engines": {
+    "koda": ">=1.4.0",
+    "sdk": "1"
+  },
   "icon": "icon.svg",
   "main": "main.js",
   "ui": "ui/index.html",
-  "permissions": ["agent.tools", "chat.composer"],
+  "permissions": [
+    "agent.tools",
+    "chat.composer",
+    "chat.context",
+    "secrets",
+    "network:localhost:3000"
+  ],
   "contributes": {
-    "chatPanes": [{ "id": "main", "title": { "ru": "Мой плагин", "en": "My plugin" } }],
+    "chatPanes": [
+      {
+        "id": "alerts",
+        "title": {
+          "ru": "Прод",
+          "en": "Prod"
+        },
+        "icon": "chart-column"
+      }
+    ],
+    "mentions": {
+      "prefix": "alert"
+    },
+    "settings": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "grafanaUrl": {
+            "type": "string",
+            "title": "Адрес Grafana",
+            "description": "Базовый URL сервера Grafana, например http://localhost:3000",
+            "default": "http://localhost:3000"
+          },
+          "metricsDatasourceUid": {
+            "type": "string",
+            "title": "UID источника метрик",
+            "description": "UID Prometheus-источника данных в Grafana",
+            "default": "prometheus"
+          },
+          "logsDatasourceUid": {
+            "type": "string",
+            "title": "UID источника логов",
+            "description": "UID Loki-источника данных в Grafana",
+            "default": "loki"
+          }
+        }
+      }
+    },
     "agentTools": [
       {
-        "name": "echo",
-        "description": "Returns the given text back. Replace with your own tool.",
+        "name": "list_alerts",
+        "description": "List active alerts from Grafana (name, severity, state, duration, description and key labels). Read-only.",
         "inputSchema": {
           "type": "object",
-          "properties": { "text": { "type": "string", "description": "Text to echo" } },
-          "required": ["text"]
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": ["all", "firing", "pending"],
+              "description": "Filter alerts by state (default: all active alerts)."
+            },
+            "query": {
+              "type": "string",
+              "description": "Optional case-insensitive substring filter by alert name, description or labels."
+            },
+            "limit": {
+              "type": "integer",
+              "description": "Maximum number of alerts to return (default: 20, max: 50)."
+            }
+          }
+        },
+        "readOnly": true
+      },
+      {
+        "name": "query_metrics",
+        "description": "Run a read-only PromQL query against Grafana metrics datasource via /api/ds/query. Supports instant value or time range.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "expr": {
+              "type": "string",
+              "description": "PromQL expression, e.g. sum(rate(http_requests_total{status=~\"5..\"}[5m]))"
+            },
+            "type": {
+              "type": "string",
+              "enum": ["instant", "range"],
+              "description": "Query mode: instant for current value (default) or range for a time series."
+            },
+            "minutes": {
+              "type": "number",
+              "description": "Time window in minutes for range queries (default: 15, max: 1440)."
+            },
+            "step": {
+              "type": "string",
+              "description": "Optional step interval for range queries, e.g. 30s, 1m, 5m."
+            },
+            "datasourceUid": {
+              "type": "string",
+              "description": "Optional override for the metrics datasource UID from plugin settings."
+            }
+          },
+          "required": ["expr"]
+        },
+        "readOnly": true
+      },
+      {
+        "name": "query_logs",
+        "description": "Run a read-only LogQL query against Grafana logs datasource (Loki) via /api/ds/query for the last N minutes with a line limit.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "expr": {
+              "type": "string",
+              "description": "LogQL expression, e.g. {service=\"api\"} |= \"ERROR\""
+            },
+            "minutes": {
+              "type": "number",
+              "description": "Lookback window in minutes (default: 15, max: 1440)."
+            },
+            "limit": {
+              "type": "integer",
+              "description": "Maximum number of log lines to return (default: 30, max: 100)."
+            },
+            "direction": {
+              "type": "string",
+              "enum": ["backward", "forward"],
+              "description": "Log order: backward (newest first, default) or forward (oldest first)."
+            },
+            "datasourceUid": {
+              "type": "string",
+              "description": "Optional override for the logs datasource UID from plugin settings."
+            }
+          },
+          "required": ["expr"]
         },
         "readOnly": true
       }

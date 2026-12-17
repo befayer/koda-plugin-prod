@@ -3,19 +3,110 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>My plugin</title>
+    <title>Прод</title>
+    <link rel="stylesheet" href="koda.css" />
     <link rel="stylesheet" href="style.css" />
   </head>
   <body>
-    <main>
-      <h1>Мой плагин</h1>
-      <p id="stats">…</p>
-      <label>
-        Текст
-        <input id="text" value="Привет из плагина" />
-      </label>
-      <button id="insert" type="button">Вставить в сообщение</button>
-    </main>
+    <div class="pane">
+      <header class="pane-header">
+        <div class="header-main">
+          <div class="title-row">
+            <h1 id="pane-title">Прод</h1>
+            <span id="alerts-count-badge" class="k-badge" hidden></span>
+          </div>
+          <div id="grafana-url" class="grafana-url">http://localhost:3000</div>
+        </div>
+        <div id="header-actions" class="header-actions" hidden>
+          <button id="refresh-btn" type="button" class="k-btn sm ghost icon" aria-label="Обновить алерты" title="Обновить алерты">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+              <path d="M21 3v6h-6" />
+            </svg>
+          </button>
+          <button id="edit-token-btn" type="button" class="k-btn sm ghost">Токен</button>
+        </div>
+      </header>
+
+      <main class="pane-body">
+        <section id="token-view" class="card" hidden>
+          <div class="card-head">
+            <h2 id="token-title">Подключение к Grafana</h2>
+            <p id="token-subtitle" class="muted">
+              Введите токен сервисного аккаунта Grafana с правами на чтение алертов, метрик и логов.
+            </p>
+          </div>
+
+          <div class="token-form">
+            <label class="k-field">
+              <span id="token-label" class="label">Токен сервисного аккаунта</span>
+              <input
+                id="token-input"
+                type="password"
+                class="k-input"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="glsa_..."
+              />
+              <span id="token-hint" class="hint">
+                Хранится в системном хранилище ключей и не попадает агенту.
+              </span>
+              <span id="token-error" class="hint error" hidden></span>
+            </label>
+
+            <div class="form-actions">
+              <button id="save-token-btn" type="button" class="k-btn primary">Сохранить токен</button>
+              <button id="cancel-token-btn" type="button" class="k-btn ghost" hidden>Отмена</button>
+              <button id="delete-token-btn" type="button" class="k-btn danger ml-auto" hidden>Удалить</button>
+            </div>
+
+            <div id="delete-confirm" class="confirm-box" hidden>
+              <span id="delete-confirm-text">Удалить сохранённый токен?</span>
+              <div class="confirm-actions">
+                <button id="confirm-delete-btn" type="button" class="k-btn sm danger">Удалить</button>
+                <button id="cancel-delete-btn" type="button" class="k-btn sm ghost">Отмена</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section id="alerts-view" class="alerts-view" hidden>
+          <div id="error-banner" class="k-notice error" role="alert" hidden>
+            <i class="k-dot" aria-hidden="true"></i>
+            <div class="body">
+              <strong id="error-title"></strong>
+              <span id="error-message"></span>
+            </div>
+            <button id="error-action-btn" type="button" class="k-btn sm">Повторить</button>
+          </div>
+
+          <div id="toast-banner" class="k-notice success" role="status" hidden>
+            <i class="k-dot" aria-hidden="true"></i>
+            <div class="body">
+              <strong id="toast-title"></strong>
+              <span id="toast-message"></span>
+            </div>
+          </div>
+
+          <div class="meta-bar">
+            <span id="last-updated" class="muted"></span>
+            <span id="auto-refresh-label" class="muted">Автообновление 30 с</span>
+          </div>
+
+          <div id="loading-state" class="state-box" hidden>
+            <span id="loading-text" class="muted">Загружаю алерты...</span>
+          </div>
+
+          <div id="empty-state" class="state-box" hidden>
+            <span id="empty-badge" class="k-badge success"><i class="k-dot"></i>Всё спокойно</span>
+            <p id="empty-text" class="muted">Активных алертов в Grafana сейчас нет.</p>
+          </div>
+
+          <div id="alerts-list" class="alerts-list" role="list"></div>
+        </section>
+      </main>
+    </div>
+
     <script src="app.js"></script>
   </body>
 </html>
